@@ -1262,7 +1262,12 @@ export class AgentSession {
 
 	private async _cycleScopedModel(direction: "forward" | "backward"): Promise<ModelCycleResult | undefined> {
 		const scopedModels = await this._getScopedModelsWithApiKey();
-		if (scopedModels.length <= 1) return undefined;
+		if (scopedModels.length === 0) return undefined;
+		// If only one scoped model, only switch if current model is different
+		if (scopedModels.length === 1) {
+			const currentModel = this.model;
+			if (modelsAreEqual(scopedModels[0]!.model, currentModel)) return undefined;
+		}
 
 		const currentModel = this.model;
 		let currentIndex = scopedModels.findIndex((sm) => modelsAreEqual(sm.model, currentModel));
