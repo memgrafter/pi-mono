@@ -44,6 +44,7 @@ import {
 	getDebugLogPath,
 	getShareViewerUrl,
 	getUpdateInstruction,
+	isBunBinary,
 	VERSION,
 } from "../../config.js";
 import { type AgentSession, type AgentSessionEvent, parseSkillBlock } from "../../core/agent-session.js";
@@ -60,6 +61,7 @@ import { type AppKeybinding, KeybindingsManager } from "../../core/keybindings.j
 import { createCompactionSummaryMessage } from "../../core/messages.js";
 import { findExactModelReferenceMatch, resolveModelScope } from "../../core/model-resolver.js";
 import { DefaultPackageManager } from "../../core/package-manager.js";
+import { parseCommandArgs } from "../../core/prompt-templates.js";
 import type { ResourceDiagnostic } from "../../core/resource-loader.js";
 import { formatMissingSessionCwdPrompt, MissingSessionCwdError } from "../../core/session-cwd.js";
 import { type SessionContext, SessionManager } from "../../core/session-manager.js";
@@ -141,6 +143,16 @@ function isAnthropicSubscriptionAuthKey(apiKey: string | undefined): boolean {
 function isTruthyEnvFlag(value: string | undefined): boolean {
 	if (!value) return false;
 	return value === "1" || value.toLowerCase() === "true" || value.toLowerCase() === "yes";
+}
+
+type ProcessExecve = (file: string, args: string[], env: NodeJS.ProcessEnv) => never;
+
+/**
+ * Node <25 may not expose process.execve(); keep this optional and use a fallback in restart().
+ */
+function getProcessExecve(): ProcessExecve | undefined {
+	const processWithExecve = process as NodeJS.Process & { execve?: ProcessExecve };
+	return processWithExecve.execve;
 }
 
 /**
@@ -2264,6 +2276,11 @@ export class InteractiveMode {
 				this.editor.setText("");
 				return;
 			}
+			if (text === "/restart" || text.startsWith("/restart ")) {
+				this.editor.setText("");
+				await this.handleRestartCommand(text);
+				return;
+			}
 			if (text === "/quit") {
 				this.editor.setText("");
 				await this.shutdown();
@@ -2906,8 +2923,8 @@ export class InteractiveMode {
 	 */
 	private isShuttingDown = false;
 
-	private async shutdown(): Promise<void> {
-		if (this.isShuttingDown) return;
+	private async gracefulStop(): Promise<boolean> {
+		if (this.isShuttingDown) return false;
 		this.isShuttingDown = true;
 		this.unregisterSignalHandlers();
 		await this.runtimeHost.dispose();
@@ -2921,7 +2938,42 @@ export class InteractiveMode {
 		await this.ui.terminal.drainInput(1000);
 
 		this.stop();
+		return true;
+	}
+
+	private async shutdown(): Promise<void> {
+		const stopped = await this.gracefulStop();
+		if (!stopped) return;
 		process.exit(0);
+	}
+
+	private buildRestartArgv(restartArgs: string[]): string[] {
+		if (restartArgs.length === 0) {
+			return process.argv;
+		}
+
+		const prefixLength = isBunBinary ? 1 : 2;
+		const prefix = process.argv.slice(0, Math.min(prefixLength, process.argv.length));
+		return [...prefix, ...restartArgs];
+	}
+
+	private async restart(argv: string[]): Promise<void> {
+		const stopped = await this.gracefulStop();
+		if (!stopped) return;
+
+		const execve = getProcessExecve();
+		if (execve) {
+			// True in-place restart path: replaces current process image (same process slot).
+			execve(process.execPath, argv, process.env);
+		}
+
+		// Compatibility path for runtimes without process.execve (e.g. older Node).
+		// This is a relaunch handoff, not an in-place restart: spawn child, wait, then mirror exit status.
+		const result = spawnSync(process.execPath, argv.slice(1), {
+			env: process.env,
+			stdio: "inherit",
+		});
+		process.exit(result.status ?? 1);
 	}
 
 	/**
@@ -4107,6 +4159,28 @@ export class InteractiveMode {
 	// =========================================================================
 	// Command handlers
 	// =========================================================================
+
+	private async handleRestartCommand(text: string): Promise<void> {
+		if (this.session.isStreaming) {
+			this.showWarning("Wait for the current response to finish before restarting.");
+			return;
+		}
+		if (this.session.isCompacting) {
+			this.showWarning("Wait for compaction to finish before restarting.");
+			return;
+		}
+
+		let restartArgs: string[] = [];
+		if (text !== "/restart") {
+			const argsText = text.slice("/restart".length).trim();
+			if (argsText.length > 0) {
+				restartArgs = parseCommandArgs(argsText);
+			}
+		}
+
+		const argv = this.buildRestartArgv(restartArgs);
+		await this.restart(argv);
+	}
 
 	private async handleReloadCommand(): Promise<void> {
 		if (this.session.isStreaming) {
