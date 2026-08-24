@@ -842,6 +842,20 @@ function buildParams(
 			enable_thinking: !!options?.reasoningEffort,
 			preserve_thinking: true,
 		};
+		if (options?.reasoningEffort && compat.supportsReasoningEffort) {
+			const qwenParams = params as Omit<typeof params, "reasoning_effort"> & { reasoning_effort?: string };
+			// Include all levels explicitly to support stream(), which does not clamp.
+			const QWEN_EFFORT: Record<string, string> = {
+				minimal: "low",
+				low: "low",
+				medium: "medium",
+				high: "xhigh",
+				xhigh: "xhigh",
+				max: "xhigh",
+			};
+			qwenParams.reasoning_effort =
+				model.thinkingLevelMap?.[options.reasoningEffort] ?? QWEN_EFFORT[options.reasoningEffort];
+		}
 	} else if (compat.thinkingFormat === "chat-template" && model.reasoning) {
 		const chatTemplateKwargs = buildChatTemplateValues(model, options, compat.chatTemplateKwargs, thinkingBudget);
 		if (chatTemplateKwargs) {

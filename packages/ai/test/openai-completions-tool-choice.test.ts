@@ -1744,6 +1744,100 @@ describe("openai-completions tool_choice", () => {
 		}
 	});
 
+	it("sends reasoning_effort for qwen chat template models when supported", async () => {
+		const model = {
+			...localOpenAICompletionsModel,
+			id: "Qwen/Qwen3-Coder",
+			name: "Qwen3 Coder via vLLM",
+			compat: {
+				thinkingFormat: "qwen-chat-template",
+				supportsReasoningEffort: true,
+			},
+		} satisfies Model<"openai-completions">;
+
+		for (const testCase of [
+			{ reasoning: "minimal" as const, expected: "low" },
+			{ reasoning: "low" as const, expected: "low" },
+			{ reasoning: "medium" as const, expected: "medium" },
+			{ reasoning: "high" as const, expected: "xhigh" },
+			{ reasoning: "xhigh" as const, expected: "xhigh" },
+			{ reasoning: "max" as const, expected: "xhigh" },
+		]) {
+			const params = await captureSimpleParams(model, testCase.reasoning);
+
+			expect(params.chat_template_kwargs).toEqual({
+				enable_thinking: true,
+				preserve_thinking: true,
+			});
+			expect(params.reasoning_effort).toBe(testCase.expected);
+		}
+
+		const offParams = await captureSimpleParams(model, undefined);
+		expect(offParams.chat_template_kwargs).toEqual({
+			enable_thinking: false,
+			preserve_thinking: true,
+		});
+		expect(offParams.reasoning_effort).toBeUndefined();
+	});
+
+	it("keeps already-mapped reasoning_effort values on the direct stream path (no clamping)", async () => {
+		const model = {
+			...localOpenAICompletionsModel,
+			id: "Qwen/Qwen3-Coder",
+			name: "Qwen3 Coder via vLLM",
+			compat: {
+				thinkingFormat: "qwen-chat-template",
+				supportsReasoningEffort: true,
+			},
+		} satisfies Model<"openai-completions">;
+
+		for (const testCase of [
+			{ reasoningEffort: "high" as const, expected: "xhigh" },
+			{ reasoningEffort: "xhigh" as const, expected: "xhigh" },
+			{ reasoningEffort: "max" as const, expected: "xhigh" },
+			{ reasoningEffort: "medium" as const, expected: "medium" },
+		]) {
+			let payload: unknown;
+
+			await stream(
+				model,
+				{
+					messages: [{ role: "user", content: "Hi", timestamp: Date.now() }],
+				},
+				{
+					apiKey: "test",
+					reasoningEffort: testCase.reasoningEffort,
+					onPayload: (params: unknown) => {
+						payload = params;
+					},
+				},
+			).result();
+
+			const params = (payload ?? mockState.lastParams) as CapturedParams;
+			expect(params.chat_template_kwargs).toEqual({
+				enable_thinking: true,
+				preserve_thinking: true,
+			});
+			expect(params.reasoning_effort).toBe(testCase.expected);
+		}
+	});
+
+	it("uses thinkingLevelMap override for qwen chat template reasoning_effort", async () => {
+		const model = {
+			...localOpenAICompletionsModel,
+			id: "Qwen/Qwen3-Coder",
+			name: "Qwen3 Coder via vLLM",
+			thinkingLevelMap: { high: "custom" },
+			compat: {
+				thinkingFormat: "qwen-chat-template",
+				supportsReasoningEffort: true,
+			},
+		} satisfies Model<"openai-completions">;
+
+		const params = await captureSimpleParams(model, "high");
+		expect(params.reasoning_effort).toBe("custom");
+	});
+
 	it("uses configurable chat template effort kwargs with static kwargs", async () => {
 		const model = {
 			...localOpenAICompletionsModel,
